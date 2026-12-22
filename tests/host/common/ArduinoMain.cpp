@@ -30,6 +30,7 @@
 */
 
 #include <Arduino.h>
+#include <Schedule.h>
 #include <user_interface.h>  // wifi_get_ip_info()
 
 #include <signal.h>
@@ -332,6 +333,14 @@ int main(int argc, char* const argv[])
     // first call to millis(): now is millis() and micros() beginning
     millis();
 
+    schedule_recurrent_function_us(
+        []()
+        {
+            mockUDPCheck();
+            return true;
+        },
+        1000);
+
     setup();
     while (!user_exit)
     {
@@ -343,7 +352,6 @@ int main(int argc, char* const argv[])
             usleep(1000);  // not 100% cpu, ~1000 loops per second
         loop();
         loop_end();
-        mockUDPCheck();
 
         if (run_once)
             user_exit = true;
