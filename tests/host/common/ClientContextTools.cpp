@@ -32,23 +32,79 @@
 #include <lwip/def.h>
 #include <lwip/tcp.h>
 #include <lwip/dns.h>
+#include <lwip/err.h>
+#include <lwip/ip_addr.h>
 #include <WiFiClient.h>
 #include <include/ClientContext.h>
 
 #include <netdb.h>  // gethostbyname
+#include <sys/socket.h>
 
 err_t dns_gethostbyname_addrtype(const char* hostname, ip_addr_t* addr, dns_found_callback, void*,
                                  u8 type)
 {
-    auto* hbn = gethostbyname(hostname);
-    if (!hbn)
+    addrinfo hints {};
+
+    switch (type)
+    {
+    case LWIP_DNS_ADDRTYPE_IPV4:
+        hints.ai_family = AF_INET;
+        break;
+
+    case LWIP_DNS_ADDRTYPE_IPV6:
+        hints.ai_family = AF_INET6;
+        break;
+
+    case LWIP_DNS_ADDRTYPE_IPV4_IPV6:
+    case LWIP_DNS_ADDRTYPE_IPV6_IPV4:
+        hints.ai_family = AF_UNSPEC;
+        break;
+    }
+
+    hints.ai_socktype = SOCK_STREAM;
+
+    addrinfo* res;
+    int       ret = getaddrinfo(hostname, nullptr, &hints, &res);
+    if (ret != 0)
         return ERR_TIMEOUT;
 
-    uint32_t tmp;
-    std::memcpy(&tmp, hbn->h_addr_list[0], sizeof(tmp));
-    addr->addr = tmp;
+    int families[] = { AF_INET6, AF_INET };
+    if (type == LWIP_DNS_ADDRTYPE_IPV4_IPV6)
+        std::swap(families[0], families[1]);
 
-    return ERR_OK;
+    ret = ERR_VAL;
+
+    for (auto family : families)
+    {
+        for (addrinfo* p = res; p != nullptr; p = p->ai_next)
+        {
+            if (p->ai_family == family)
+            {
+                switch (family)
+                {
+                case AF_INET:
+                    IP_SET_TYPE(addr, IPADDR_TYPE_V4);
+                    memcpy(&ip_2_ip4(addr)->addr, &((struct sockaddr_in*)p->ai_addr)->sin_addr,
+                           sizeof(in_addr));
+                    break;
+
+#if LWIP_IPV6
+                case AF_INET6:
+                    IP_SET_TYPE(addr, IPADDR_TYPE_V6);
+                    memcpy(&ip_2_ip6(addr)->addr, &((struct sockaddr_in6*)p->ai_addr)->sin6_addr,
+                           sizeof(in6_addr));
+                    break;
+#endif
+                }
+
+                ret = ERR_OK;
+                goto loop_break;
+            }
+        }
+    }
+
+loop_break:
+    return ret;
 }
 
 err_t dns_gethostbyname_addrtype(const char* hostname, ip_addr_t* addr, dns_found_callback found,

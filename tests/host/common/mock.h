@@ -121,10 +121,6 @@ extern "C"
     extern bool        serial_timestamp;
     extern int         mock_port_shifter;
     extern bool        blocking_uart;
-    extern uint32_t    global_source_address;  // 0 = INADDR_ANY by default
-
-#define NO_GLOBAL_BINDING 0xffffffff
-    extern uint32_t global_ipv4_netfmt;  // selected interface addresse to bind to
 
     void loop_end();
 
@@ -149,30 +145,6 @@ extern "C"
 #ifdef __cplusplus
 }
 #endif
-
-// tcp
-int     mockSockSetup(int sock);
-int     mockConnect(uint32_t addr, int& sock, int port);
-ssize_t mockFillInBuf(int sock, char* ccinbuf, size_t& ccinbufsize);
-ssize_t mockPeekBytes(int sock, char* dst, size_t size, int timeout_ms, char* buf, size_t& bufsize);
-ssize_t mockRead(int sock, char* dst, size_t size, int timeout_ms, char* buf, size_t& bufsize);
-ssize_t mockWrite(int sock, const uint8_t* data, size_t size, int timeout_ms);
-int     serverAccept(int sock);
-
-// udp
-void   check_incoming_udp();
-int    mockUDPSocket();
-bool   mockUDPListen(int sock, uint32_t dstaddr, uint16_t port, uint32_t mcast = 0);
-size_t mockUDPFillInBuf(int sock, char* ccinbuf, size_t& ccinbufsize, uint8_t& addrsize,
-                        uint8_t addr[16], uint16_t& port);
-size_t mockUDPPeekBytes(int sock, char* dst, size_t offset, size_t usersize, int timeout_ms,
-                        char* ccinbuf, size_t& ccinbufsize);
-size_t mockUDPWrite(int sock, const uint8_t* data, size_t size, int timeout_ms, uint32_t ipv4,
-                    uint16_t port);
-
-class UdpContext;
-void register_udp(int sock, UdpContext* udp = nullptr);
-void mock_stop_udp();
 
 //
 

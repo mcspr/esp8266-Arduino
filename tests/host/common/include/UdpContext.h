@@ -21,29 +21,42 @@
 #ifndef UDPCONTEXT_H
 #define UDPCONTEXT_H
 
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <sys/socket.h>
+
+#include <cstring>
 #include <functional>
 
 #include <MocklwIP.h>
-#include <IPAddress.h>
 #include <PolledTimeout.h>
+
+#include <lwip/ip6_addr.h>
+#include <lwip/ip_addr.h>
+
+#include <Stream.h>
+#include <IPAddress.h>
 
 class UdpContext;
 
 #define GET_IP_HDR(pb) reinterpret_cast<ip_hdr*>(((uint8_t*)((pb)->payload)) - UDP_HLEN - IP_HLEN);
 #define GET_UDP_HDR(pb) reinterpret_cast<udp_hdr*>(((uint8_t*)((pb)->payload)) - UDP_HLEN);
 
-extern netif netif0;
+extern "C"
+{
+    extern netif*       netif0;
+    extern const char*  netif0_name;
+    extern unsigned int netif0_idx;
+    extern bool         netif0_mcast;
+
+}  // extern "C"
 
 class UdpContext
 {
 public:
-    typedef std::function<void(void)> rxhandler_t;
+    using rxhandler_t = std::function<void()>;
 
-    UdpContext() : _on_rx(nullptr), _refcnt(0)
-    {
-        _sock = mockUDPSocket();
-    }
-
+    UdpContext() = default;
     ~UdpContext()
     {
         disconnect();
@@ -64,6 +77,8 @@ public:
 
     bool connect(const ip_addr_t* addr, uint16_t port)
     {
+        if (_sock == -1)
+            _sock = mockUDPSocket(mockInetFamily(*addr));
         _dst     = *addr;
         _dstport = port;
         return true;
@@ -71,8 +86,16 @@ public:
 
     bool listen(const ip_addr_t* addr, uint16_t port)
     {
-        bool ret = mockUDPListen(_sock, addr->addr, port, staticMCastAddr);
-        register_udp(_sock, this);
+        auto family = mockInetFamily(*addr);
+        if (_sock == -1)
+            _sock = mockUDPSocket(family);
+        bool ret = mockUDPListen(_sock, addr, port);
+        if (ret)
+            _sock_addr = *addr;
+        if (ret)
+            ret = mock_join_multicast(family);
+        mockUDPAdd(_sock, this);
+
         return ret;
     }
 
@@ -81,34 +104,31 @@ public:
         if (_sock >= 0)
         {
             close(_sock);
-            register_udp(_sock, nullptr);
+            mockUDPRemove(_sock);
         }
         _sock = -1;
     }
 
+    // there is only one netif, any context is already implicitly bound to it
     void setMulticastInterface(const ip_addr_t& addr)
     {
-        (void)addr;
-        // user multicast, and this is how it works with posix: send to multicast address:
-        _dst.addr = staticMCastAddr;
+        mockverbose("TODO %s addr=%s\n", __PRETTY_FUNCTION__, IPAddress(addr).toString().c_str());
     }
 
-    void setMulticastInterface(netif* p_pNetIf)
+    void setMulticastInterface(netif* netif)
     {
-        (void)p_pNetIf;
-        // user multicast, and this is how it works with posix: send to multicast address:
-        _dst.addr = staticMCastAddr;
+        mockverbose("TODO %s netif=%c%c%hhu\n", __PRETTY_FUNCTION__, netif->name[0], netif->name[1],
+                    netif->num);
     }
 
     void setMulticastTTL(int ttl)
     {
-        (void)ttl;
-        // mockverbose("TODO: UdpContext::setMulticastTTL\n");
+        mockverbose("TODO %s ttl=%d\n", __PRETTY_FUNCTION__, ttl);
     }
 
     netif* getInputNetif() const
     {
-        return &netif0;
+        return netif0;
     }
 
     // warning: handler is called from tcp stack context
@@ -143,51 +163,45 @@ public:
         return pos <= _inbufsize;
     }
 
-    IPAddress getRemoteAddress()
+    IPAddress getRemoteAddress() const
     {
-        return _dst.addr;
+        return _dst;
     }
 
-    uint16_t getRemotePort()
+    uint16_t getRemotePort() const
     {
         return _dstport;
     }
 
-    IPAddress getDestAddress()
+    IPAddress getDestAddress() const
     {
-        mockverbose("TODO: implement UDP getDestAddress\n");
-        return 0;  // ip_hdr* iphdr = GET_IP_HDR(_rx_buf);
+        mockverbose("TODO %s\n", __PRETTY_FUNCTION__);
+        return IPAddress();
     }
 
-    uint16_t getLocalPort()
-    {
-        mockverbose("TODO: implement UDP getLocalPort\n");
-        return 0;  //
-    }
+    uint16_t getLocalPort() const;
 
     bool next()
     {
         _inbufsize = 0;
         _inoffset  = 0;
-        mockUDPFillInBuf(_sock, _inbuf, _inbufsize, addrsize, addr, _dstport);
-        if (_inbufsize > 0)
-        {
-            translate_addr();
-            return true;
-        }
-        return false;
+        mockUDPFillInBuf(_sock, _inbuf, _inbufsize, _dst, _dstport);
+        return _inbufsize > 0;
     }
 
     int read()
     {
         char c;
-        return read(&c, 1) ? c : -1;
+        if (auto ret = read(&c, 1); ret == 1)
+            return static_cast<int>(static_cast<unsigned char>(c));
+        return -1;
     }
 
     size_t read(char* dst, size_t size)
     {
         //return mockUDPRead(_sock, dst, size, _timeout_ms, _inbuf, _inbufsize);
-        auto ret = mockUDPPeekBytes(_sock, dst, _inoffset, size, _timeout_ms, _inbuf, _inbufsize);
+        const auto ret
+            = mockUDPPeekBytes(_sock, dst, _inoffset, size, _timeout_ms, _inbuf, _inbufsize);
         _inoffset += ret;
         return ret;
     }
@@ -195,7 +209,10 @@ public:
     int peek()
     {
         char c;
-        return mockUDPPeekBytes(_sock, &c, _inoffset, 1, _timeout_ms, _inbuf, _inbufsize) ?: -1;
+        if (auto ret = mockUDPPeekBytes(_sock, &c, _inoffset, 1, _timeout_ms, _inbuf, _inbufsize);
+            ret == 1)
+            return static_cast<int>(static_cast<unsigned char>(c));
+        return -1;
     }
 
     void flush()
@@ -220,13 +237,14 @@ public:
         return size;
     }
 
-    err_t trySend(const ip_addr_t* addr = 0, uint16_t port = 0, bool keepBuffer = true)
+    err_t trySend(const ip_addr_t* addr = nullptr, uint16_t port = 0, bool keepBuffer = true)
     {
-        uint32_t dst     = addr ? addr->addr : _dst.addr;
+        auto*    src     = _sock != -1 ? &_sock_addr : IP_ADDR_ANY;
+        auto*    dst     = addr ? addr : &_dst;
         uint16_t dstport = port ?: _dstport;
-        size_t   wrt
-            = mockUDPWrite(_sock, (const uint8_t*)_outbuf, _outbufsize, _timeout_ms, dst, dstport);
-        err_t ret = _outbufsize ? ERR_OK : ERR_ABRT;
+        size_t   wrt = mockUDPWrite(_sock, (const uint8_t*)_outbuf, _outbufsize, _timeout_ms, src,
+                                    dst, dstport);
+        err_t    ret = _outbufsize ? ERR_OK : ERR_ABRT;
         if (!keepBuffer || wrt == _outbufsize)
             cancelBuffer();
         return ret;
@@ -237,7 +255,7 @@ public:
         _outbufsize = 0;
     }
 
-    bool send(const ip_addr_t* addr = 0, uint16_t port = 0)
+    bool send(const ip_addr_t* addr = nullptr, uint16_t port = 0)
     {
         return trySend(addr, port, false) == ERR_OK;
     }
@@ -254,36 +272,41 @@ public:
         return err == ERR_OK;
     }
 
-    void mock_cb(void)
+    // manual polling
+    void mock_cb()
     {
         if (_on_rx)
             _on_rx();
     }
 
-public:
-    static uint32_t staticMCastAddr;
-
-private:
-    void translate_addr()
+    // lwip api binds to specific netif, not individual socket(s)
+    // whenever igmp or mld group is joined, groups are applied to *every* udpcontext
+    bool mock_join_multicast(int family)
     {
-        if (addrsize == 4)
+        bool ret = true;
+
+        if (netif0_mcast)
         {
-            uint32_t ipv4;
-            memcpy(&ipv4, addr, 4);
-            ip4_addr_set_u32(&ip_2_ip4(_dst), ipv4);
-            // ^ this is a workaround for "type-punned pointer" with "*(uint32*)addr"
-            // ip4_addr_set_u32(&ip_2_ip4(_dst), *(uint32_t*)addr);
+            if (family == AF_INET)
+                ret = mockUDPJoinMcast4(_sock);
+#if LWIP_IPV6
+            else if (family == AF_INET6)
+                ret = mockUDPJoinMcast6(_sock) && mockUDPJoinMcast4(_sock);
+#endif
         }
-        else
-            mockverbose("TODO unhandled udp address of size %d\n", (int)addrsize);
+
+        return ret;
     }
 
-    int         _sock = -1;
+private:
+    int       _sock = -1;
+    ip_addr_t _sock_addr;
+
     rxhandler_t _on_rx;
     int         _refcnt = 0;
 
-    ip_addr_t _dst;
-    uint16_t  _dstport;
+    ip_addr_t _dst = *IP_ADDR_ANY;
+    uint16_t  _dstport {};
 
     char   _inbuf[CCBUFSIZE];
     size_t _inbufsize = 0;
@@ -292,16 +315,10 @@ private:
     size_t _outbufsize = 0;
 
     int _timeout_ms = 0;
-
-    uint8_t addrsize;
-    uint8_t addr[16];
 };
 
-extern "C" inline err_t igmp_joingroup(const ip4_addr_t* ifaddr, const ip4_addr_t* groupaddr)
+extern "C"
 {
-    (void)ifaddr;
-    UdpContext::staticMCastAddr = groupaddr->addr;
-    return ERR_OK;
-}
+}  // extern "C"
 
 #endif  // UDPCONTEXT_H

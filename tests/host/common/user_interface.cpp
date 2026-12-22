@@ -40,11 +40,12 @@
 #include <arpa/inet.h>
 
 #include "MocklwIP.h"
+#include <lwip/ip_addr.h>
+#include <lwip/netif.h>
 
 extern "C"
 {
-#include <user_interface.h>
-#include <lwip/netif.h>
+#include "user_interface.h"
 
     uint8 wifi_get_opmode(void)
     {
@@ -76,10 +77,14 @@ extern "C"
         return 1;
     }
 
-    bool wifi_station_get_config(struct station_config* config)
+    bool wifi_station_get_config(station_config* config)
     {
-        strcpy((char*)config->ssid, "emulated-ssid");
-        strcpy((char*)config->password, "emulated-ssid-password");
+        const char ssid[] = "emulated-ssid";
+        memcpy(&config->ssid[0], &ssid[0], sizeof(ssid));
+
+        const char psk[] = "emulated-ssid-password";
+        memcpy(&config->password[0], &psk[0], sizeof(psk));
+
         config->bssid_set = 0;
         for (int i = 0; i < 6; i++)
             config->bssid[i] = i;
@@ -112,83 +117,17 @@ extern "C"
         (void)type;
     }
 
-    uint32_t global_ipv4_netfmt = 0;  // global binding
-
-    netif    netif0;
-    uint32_t global_source_address = INADDR_ANY;
-
-    bool wifi_get_ip_info(uint8 if_index, struct ip_info* info)
+    bool wifi_get_ip_info(uint8, ip_info* info)
     {
         // emulate wifi_get_ip_info()
         // ignore if_index
-        // use global option -i (host_interface) to select bound interface/address
-
-        struct ifaddrs *ifAddrStruct = NULL, *ifa = NULL;
-        uint32_t        ipv4  = lwip_htonl(0x7f000001);
-        uint32_t        mask  = lwip_htonl(0xff000000);
-        global_source_address = INADDR_ANY;  // =0
-
-        if (getifaddrs(&ifAddrStruct) != 0)
-        {
-            perror("getifaddrs");
-            exit(EXIT_FAILURE);
-        }
-
-        if (host_interface)
-            mockverbose("host: looking for interface '%s':\n", host_interface);
-
-        for (ifa = ifAddrStruct; ifa != NULL; ifa = ifa->ifa_next)
-        {
-            mockverbose("host: interface: %s", ifa->ifa_name);
-            if (ifa->ifa_addr && ifa->ifa_addr->sa_family == AF_INET)  // ip_info is IPv4 only
-            {
-                auto test_ipv4
-                    = lwip_ntohl(*(uint32_t*)&((struct sockaddr_in*)ifa->ifa_addr)->sin_addr);
-                mockverbose(" IPV4 (0x%08x)", test_ipv4);
-                if ((test_ipv4 & 0xff000000) == 0x7f000000)
-                    // 127./8
-                    mockverbose(" (local, ignored)");
-                else
-                {
-                    if (!host_interface
-                        || (host_interface && strcmp(ifa->ifa_name, host_interface) == 0))
-                    {
-                        // use the first non-local interface, or, if specified, the one selected by
-                        // user on cmdline
-                        ipv4 = *(uint32_t*)&((struct sockaddr_in*)ifa->ifa_addr)->sin_addr;
-                        mask = *(uint32_t*)&((struct sockaddr_in*)ifa->ifa_netmask)->sin_addr;
-                        mockverbose(" (selected)\n");
-                        if (host_interface)
-                            global_source_address = ntohl(ipv4);
-                        break;
-                    }
-                }
-            }
-            mockverbose("\n");
-        }
-
-        if (ifAddrStruct != NULL)
-            freeifaddrs(ifAddrStruct);
-
-        (void)if_index;
-        // if (if_index != STATION_IF)
-        //	fprintf(stderr, "we are not AP");
-
-        if (global_ipv4_netfmt == NO_GLOBAL_BINDING)
-            global_ipv4_netfmt = ipv4;
 
         if (info)
         {
-            info->ip.addr      = ipv4;
-            info->netmask.addr = mask;
-            info->gw.addr      = ipv4;
+            info->ip.addr      = ip_2_ip4(&netif0->ip_addr)->addr;
+            info->netmask.addr = ip_2_ip4(&netif0->netmask)->addr;
+            info->gw.addr      = ip_2_ip4(&netif0->gw)->addr;
         }
-
-        netif0.ip_addr.addr = ipv4;
-        netif0.netmask.addr = mask;
-        netif0.gw.addr      = ipv4;
-        netif0.flags        = NETIF_FLAG_IGMP | NETIF_FLAG_UP | NETIF_FLAG_LINK_UP;
-        netif0.next         = nullptr;
 
         return true;
     }
@@ -198,16 +137,22 @@ extern "C"
         return 1;
     }
 
+    extern netif netif_git[2];
+
     bool wifi_get_macaddr(uint8 if_index, uint8* macaddr)
     {
-        (void)if_index;
-        macaddr[0] = 0xde;
-        macaddr[1] = 0xba;
-        macaddr[2] = 0x7a;
-        macaddr[3] = 0xb1;
-        macaddr[4] = 0xe0;
-        macaddr[5] = 0x42;
-        return true;
+        const uint8_t* src = nullptr;
+        switch (if_index)
+        {
+        case STATION_IF:
+        case SOFTAP_IF:
+            src = &netif_git[if_index].hwaddr[0];
+            break;
+        }
+
+        if (src)
+            memcpy(macaddr, src, sizeof(netif::hwaddr));
+        return src != nullptr;
     }
 
     uint8 wifi_get_opmode_default(void)
@@ -229,17 +174,14 @@ extern "C"
         return NONE_SLEEP_T;
     }
 
-    bool wifi_set_channel(uint8 channel)
+    bool wifi_set_channel(uint8)
     {
-        (void)channel;
         return true;
     }
 
-    wifi_event_handler_cb_t wifi_event_handler_cb_emu = nullptr;
-    void                    wifi_set_event_handler_cb(wifi_event_handler_cb_t cb)
+    void wifi_set_event_handler_cb(wifi_event_handler_cb_t)
     {
-        wifi_event_handler_cb_emu = cb;
-        mockverbose("TODO: wifi_set_event_handler_cb set\n");
+        mockverbose("TODO %s\n", __PRETTY_FUNCTION__);
     }
 
     bool wifi_set_ip_info(uint8 if_index, struct ip_info* info)
@@ -313,9 +255,10 @@ extern "C"
     }
 
     extern "C" char* wifi_station_hostname;  // exists in nonosdk
-    char             wifi_station_hostname_str[33] { "esposix" };
-    char*            wifi_station_hostname = wifi_station_hostname_str;
-    const char*      wifi_station_get_hostname(void)
+    char             wifi_station_hostname_str[33] = "esposix";
+    char*            wifi_station_hostname         = wifi_station_hostname_str;
+
+    const char* wifi_station_get_hostname(void)
     {
         return wifi_station_hostname;
     }
@@ -364,16 +307,21 @@ extern "C"
         (void)max_tpw;
     }
 
-    bool wifi_softap_get_config(struct softap_config* config)
+    bool wifi_softap_get_config(softap_config* config)
     {
-        strcpy((char*)config->ssid, "apssid");
-        strcpy((char*)config->password, "appasswd");
-        config->ssid_len        = strlen("appasswd");
+        const char ssid[] = "apssid";
+        memcpy(&config->ssid[0], &ssid[0], sizeof(ssid));
+        config->ssid_len = sizeof(ssid) - 1;
+
+        const char psk[] = "appasswd";
+        memcpy(&config->password[0], &psk[0], sizeof(psk));
+
         config->channel         = 1;
         config->authmode        = AUTH_WPA2_PSK;
         config->ssid_hidden     = 0;
         config->max_connection  = 4;
         config->beacon_interval = 100;
+
         return true;
     }
 

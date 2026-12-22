@@ -29,6 +29,7 @@
  DEALINGS WITH THE SOFTWARE.
 */
 
+#include <netinet/in.h>
 #include <unistd.h>
 #include <sys/socket.h>
 #include <netinet/tcp.h>
@@ -39,106 +40,181 @@
 #include <assert.h>
 #include <net/if.h>
 
-int mockUDPSocket()
+#include <lwip/ip_addr.h>
+#include <lwip/ip4_addr.h>
+#include <lwip/ip6_addr.h>
+#include <MocklwIP.h>
+
+extern "C"
 {
-    int s;
-    if ((s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)) == -1 || fcntl(s, F_SETFL, O_NONBLOCK) == -1)
+    extern const char*  netif0_name;
+    extern unsigned int netif0_idx;
+
+}  // extern "C"
+
+namespace
+{
+
+sockaddr_storage prepare_sockaddr4(const ip_addr_t& addr, uint16_t port)
+{
+    sockaddr_storage out {};
+    out.ss_family = AF_UNSPEC;
+
+    switch (mockInetFamily(addr))
     {
-        fprintf(stderr, MOCK "UDP socket: %s", strerror(errno));
-        exit(EXIT_FAILURE);
+    case AF_INET:
+    {
+        sockaddr_in tmp {};
+        tmp.sin_family      = AF_INET;
+        tmp.sin_addr.s_addr = ip_2_ip4(&addr)->addr;
+        tmp.sin_port        = htons(port);
+        memcpy(&out, &tmp, sizeof(tmp));
     }
-    return s;
+
+    default:
+        break;
+    }
+
+    return out;
 }
 
-bool mockUDPListen(int sock, uint32_t dstaddr, uint16_t port, uint32_t mcast)
+#if LWIP_IPV6
+sockaddr_storage prepare_sockaddr6(const ip_addr_t& addr, uint16_t port)
 {
-    int optval;
-    int mockport;
+    sockaddr_storage out {};
+    out.ss_family = AF_UNSPEC;
 
-    mockport = port;
-    if (mockport < 1024 && mock_port_shifter)
+    const auto family = mockInetFamily(addr);
+    switch (family)
     {
-        mockport += mock_port_shifter;
-        fprintf(stderr, MOCK "=====> UdpServer port: %d shifted to %d (use option -s) <=====\n",
-                port, mockport);
+    case AF_INET:
+    case AF_INET6:
+    {
+        sockaddr_in6 tmp {};
+        tmp.sin6_family = AF_INET6;
+        tmp.sin6_port   = htons(port);
+
+        if (family == AF_INET)
+        {
+            const uint32_t mapped[] {
+                0,
+                0,
+                htonl(0xffff),
+                ip_2_ip4(&addr)->addr,
+            };
+            memcpy(&tmp.sin6_addr, &mapped, sizeof(in6_addr));
+        }
+        else
+            memcpy(&tmp.sin6_addr, &ip_2_ip6(&addr)->addr[0], sizeof(in6_addr));
+
+        if (IN6_IS_ADDR_LINKLOCAL(&tmp.sin6_addr))
+            tmp.sin6_scope_id = netif0_idx;
+        memcpy(&out, &tmp, sizeof(tmp));
+        break;
     }
+    }
+
+    return out;
+}
+#endif
+
+}  // namespace
+
+int mockUDPSocket(int family)
+{
+    int fd;
+    if ((fd = socket(family, SOCK_DGRAM, IPPROTO_UDP)) == -1)
+    {
+        mockerror("%d: UDP socket: %s", family, strerror(errno));
+        exit(EXIT_FAILURE);
+    }
+    if (fcntl(fd, F_SETFL, O_NONBLOCK) == -1)
+    {
+        mockerror("%d: FCNTL: %s", family, strerror(errno));
+        close(fd);
+        exit(EXIT_FAILURE);
+    }
+
+    in_addr netif0_inaddr;
+    netif0_inaddr.s_addr = ip_2_ip4(&netif0->ip_addr)->addr;
+    if (setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &netif0_inaddr, sizeof(netif0_inaddr)) == -1)
+        mockerror("IP_MULTICAST_IF failed\n");
     else
-        fprintf(stderr, MOCK "=====> UdpServer port: %d <=====\n", mockport);
+        mockverbose("IPV4 multicast for sock=%d via %s (%u)\n", fd, netif0_name, netif0_idx);
+
+#if LWIP_IPV6
+    if (setsockopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_IF, &netif0_idx, sizeof(netif0_idx)) == -1)
+        mockerror("IPV6_MULTICAST_IF failed\n");
+    else
+        mockverbose("IPV6 multicast for sock=%d via %s (%u)\n", fd, netif0_name, netif0_idx);
+#endif
+
+    mockverbose("UDP socket fd=%d family=%d\n", fd, family);
+    return fd;
+}
+
+bool mockUDPListen(int sock, const ip_addr_t* addr, uint16_t port)
+{
+    int mockport;
+    int optval;
+
+    mockport = mockPortShift(port);
 
     optval = 1;
     if (setsockopt(sock, SOL_SOCKET, SO_REUSEPORT, &optval, sizeof(optval)) == -1)
-        fprintf(stderr, MOCK "SO_REUSEPORT failed\n");
-    optval = 1;
+        perror(MOCK "SO_REUSEPORT");
     if (setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &optval, sizeof(optval)) == -1)
-        fprintf(stderr, MOCK "SO_REUSEADDR failed\n");
+        perror(MOCK "SO_REUSEADDR");
 
-    struct sockaddr_in servaddr;
-    memset(&servaddr, 0, sizeof(servaddr));
-
-    // Filling server information
-    servaddr.sin_family = AF_INET;
-    (void)dstaddr;
-    // servaddr.sin_addr.s_addr = htonl(global_source_address);
-    servaddr.sin_addr.s_addr = htonl(INADDR_ANY);
-    servaddr.sin_port        = htons(mockport);
-
-    // Bind the socket with the server address
-    if (bind(sock, (const struct sockaddr*)&servaddr, sizeof(servaddr)) < 0)
+#if LWIP_IPV6
+    if (IP_IS_ANY_TYPE_VAL(*addr))
     {
-        fprintf(stderr, MOCK "UDP bind on port %d failed: %s\n", mockport, strerror(errno));
+        optval = 0;
+        if (setsockopt(sock, IPPROTO_IPV6, IPV6_V6ONLY, &optval, sizeof(optval)) < 0)
+            mockerror("IPV6_ONLY failed\n");
+        else
+            mockverbose("UDP server accepts IPV4MAPPED peers\n");
+    }
+#endif
+
+    sockaddr_storage servaddr {};
+#if LWIP_IPV6
+    if (ip_addr_isany_val(*addr) || IP_IS_V6_VAL(*addr))
+    {
+        sockaddr_in6 tmp {};
+        tmp.sin6_family = AF_INET6;
+        memcpy(&tmp.sin6_addr, &ip_2_ip6(addr)->addr[0], sizeof(in6_addr));
+        tmp.sin6_port = htons(mockport);
+        memcpy(&servaddr, &tmp, sizeof(tmp));
+    }
+    else if (IP_IS_V4_VAL(*addr))
+#else
+    if (IP_IS_V4_VAL(*addr))
+#endif
+    {
+        sockaddr_in tmp {};
+        tmp.sin_family = AF_INET;
+        memcpy(&tmp.sin_addr, &ip_2_ip4(addr)->addr, sizeof(in_addr));
+        tmp.sin_port = htons(mockport);
+        memcpy(&servaddr, &tmp, sizeof(tmp));
+    }
+
+    if (bind(sock, reinterpret_cast<const sockaddr*>(&servaddr), sizeof(servaddr)) < 0)
+    {
+        mockerror("UDP bind on port %d failed: %s\n", mockport, strerror(errno));
         return false;
     }
     else
-        mockverbose("UDP server on port %d (sock=%d)\n", mockport, sock);
-
-    if (!mcast)
-        mcast = inet_addr("224.0.0.1");  // all hosts group
-    if (mcast)
-    {
-        // https://web.cs.wpi.edu/~claypool/courses/4514-B99/samples/multicast.c
-        // https://stackoverflow.com/questions/12681097/c-choose-interface-for-udp-multicast-socket
-
-        struct ip_mreq mreq;
-        mreq.imr_multiaddr.s_addr = mcast;
-        // mreq.imr_interface.s_addr = htonl(global_source_address);
-        mreq.imr_interface.s_addr = htonl(INADDR_ANY);
-
-        if (host_interface)
-        {
-#if __APPLE__
-            int idx = if_nametoindex(host_interface);
-            if (setsockopt(sock, IPPROTO_TCP, IP_BOUND_IF, &idx, sizeof(idx)) == -1)
-#else
-            if (setsockopt(sock, SOL_SOCKET, SO_BINDTODEVICE, host_interface,
-                           strlen(host_interface))
-                == -1)
-#endif
-                fprintf(stderr, MOCK "UDP multicast: can't setup bind/output on interface %s: %s\n",
-                        host_interface, strerror(errno));
-            if (setsockopt(sock, IPPROTO_IP, IP_MULTICAST_IF, &mreq.imr_interface,
-                           sizeof(struct in_addr))
-                == -1)
-                fprintf(stderr, MOCK "UDP multicast: can't setup bind/input on interface %s: %s\n",
-                        host_interface, strerror(errno));
-        }
-
-        if (setsockopt(sock, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) < 0)
-        {
-            fprintf(stderr, MOCK "can't join multicast group addr %08x\n", (int)mcast);
-            return false;
-        }
-        else
-            mockverbose("joined multicast group addr %08lx\n", (long)ntohl(mcast));
-    }
+        mockverbose("UDP %s server on port %d (sock=%d)\n", mockFamilyName(*addr), mockport, sock);
 
     return true;
 }
 
-size_t mockUDPFillInBuf(int sock, char* ccinbuf, size_t& ccinbufsize, uint8_t& addrsize,
-                        uint8_t addr[16], uint16_t& port)
+size_t mockUDPFillInBuf(int sock, char* ccinbuf, size_t& ccinbufsize, ip_addr_t& addr,
+                        uint16_t& port, const char* __func, int __line)
 {
-    struct sockaddr_storage addrbuf;
-    socklen_t               addrbufsize = std::min((socklen_t)sizeof(addrbuf), (socklen_t)16);
+    sockaddr_storage addrbuf;
+    socklen_t        addrbufsize = std::min((socklen_t)sizeof(addrbuf), (socklen_t)16);
 
     size_t  maxread = CCBUFSIZE - ccinbufsize;
     ssize_t ret = ::recvfrom(sock, ccinbuf + ccinbufsize, maxread, 0 /*flags*/, (sockaddr*)&addrbuf,
@@ -146,19 +222,34 @@ size_t mockUDPFillInBuf(int sock, char* ccinbuf, size_t& ccinbufsize, uint8_t& a
     if (ret == -1)
     {
         if (errno != EAGAIN)
-            fprintf(stderr, MOCK "UDPContext::(read/peek): filling buffer for %zd bytes: %s\n",
-                    maxread, strerror(errno));
+            mockerror("%s:%d: filling buffer for %zd bytes: %s\n", __func, __line, maxread,
+                      strerror(errno));
         ret = 0;
     }
 
     if (ret > 0)
     {
-        port = ntohs(((sockaddr_in*)&addrbuf)->sin_port);
-        if (addrbuf.ss_family == AF_INET)
-            memcpy(&addr[0], &(((sockaddr_in*)&addrbuf)->sin_addr.s_addr), addrsize = 4);
+        if (addrbuf.ss_family == AF_INET6)
+        {
+            sockaddr_in6 tmp;
+            memcpy(&tmp, &addrbuf, sizeof(tmp));
+            if (IN6_IS_ADDR_V4MAPPED(&tmp.sin6_addr))  // lwIP behaviour, hide that mapping happens
+                addr = IPADDR4_INIT(tmp.sin6_addr.s6_addr32[3]);
+            else
+                addr = IPADDR6_INIT(tmp.sin6_addr.s6_addr32[0], tmp.sin6_addr.s6_addr32[1],
+                                    tmp.sin6_addr.s6_addr32[2], tmp.sin6_addr.s6_addr32[3]);
+            port = ntohs(tmp.sin6_port);
+        }
+        else if (addrbuf.ss_family == AF_INET)
+        {
+            sockaddr_in tmp;
+            memcpy(&tmp, &addrbuf, sizeof(tmp));
+            addr = IPADDR4_INIT(tmp.sin_addr.s_addr);
+            port = ntohs(tmp.sin_port);
+        }
         else
         {
-            fprintf(stderr, MOCK "TODO UDP+IPv6\n");
+            mockerror("TODO: unknown family=%d\n", addrbuf.ss_family);
             exit(EXIT_FAILURE);
         }
     }
@@ -166,14 +257,12 @@ size_t mockUDPFillInBuf(int sock, char* ccinbuf, size_t& ccinbufsize, uint8_t& a
     return ccinbufsize += ret;
 }
 
-size_t mockUDPPeekBytes(int sock, char* dst, size_t offset, size_t usersize, int timeout_ms,
-                        char* ccinbuf, size_t& ccinbufsize)
+size_t mockUDPPeekBytes(int, char* dst, size_t offset, size_t usersize, int, char* ccinbuf,
+                        size_t& ccinbufsize)
 {
-    (void)sock;
-    (void)timeout_ms;
     if (offset + usersize > CCBUFSIZE)
-        fprintf(stderr, MOCK "CCBUFSIZE(%d) should be increased by %zd bytes (-> %zd)\n", CCBUFSIZE,
-                offset + usersize - CCBUFSIZE, offset + usersize);
+        mockerror("CCBUFSIZE(%d) should be increased by %zd bytes (-> %zd)\n", CCBUFSIZE,
+                  offset + usersize - CCBUFSIZE, offset + usersize);
 
     size_t retsize = 0;
     if (ccinbufsize)
@@ -187,26 +276,34 @@ size_t mockUDPPeekBytes(int sock, char* dst, size_t offset, size_t usersize, int
     return retsize;
 }
 
-size_t mockUDPWrite(int sock, const uint8_t* data, size_t size, int timeout_ms, uint32_t ipv4,
-                    uint16_t port)
+size_t mockUDPWrite(int sock, const uint8_t* data, size_t size, int, const ip_addr_t* src,
+                    const ip_addr_t* dst, uint16_t port, const char* __func, int __line)
 {
-    (void)timeout_ms;
-    // Filling server information
-    struct sockaddr_in peer;
-    peer.sin_family      = AF_INET;
-    peer.sin_addr.s_addr = ipv4;  // XXFIXME should use lwip_htonl?
-    peer.sin_port        = htons(port);
-    int ret = ::sendto(sock, data, size, 0 /*flags*/, (const sockaddr*)&peer, sizeof(peer));
-    if (ret == -1)
+    sockaddr_storage peer {};
+#if LWIP_IPV6
+    if (IP_IS_V6_VAL(*dst))
+        peer = prepare_sockaddr6(*dst, port);
+    else if (IP_IS_V4_VAL(*dst))
+        if (IP_IS_ANY_TYPE_VAL(*src) || IP_IS_V6_VAL(*src))
+            peer = prepare_sockaddr6(*dst, port);
+        else
+            peer = prepare_sockaddr4(*dst, port);
+#else
+    if (IP_IS_V4_VAL(*dst))
+        peer = prepare_sockaddr4(*dst, port);
+#endif
+    else
+        return 0;
+
+    int ret;
+
+    if ((ret = ::sendto(sock, data, size, 0 /*flags*/, reinterpret_cast<const sockaddr*>(&peer),
+                        sizeof(peer)))
+        < 0)
     {
-        fprintf(stderr, MOCK "UDPContext::write: write(%d): %s\n", sock, strerror(errno));
+        mockerror("%s:%d: sendto(%d): %s\n", __func, __line, sock, strerror(errno));
         return 0;
     }
-    if (ret != (int)size)
-    {
-        fprintf(stderr, MOCK "UDPContext::write: short write (%d < %zd) (TODO)\n", ret, size);
-        exit(EXIT_FAILURE);
-    }
 
-    return ret;
+    return size;
 }

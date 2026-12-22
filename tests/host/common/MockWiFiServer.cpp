@@ -44,7 +44,7 @@
 
 WiFiServer::WiFiServer(const IPAddress& addr, uint16_t port)
 {
-    (void)addr;
+    _addr = addr;
     _port = port;
 }
 
@@ -53,9 +53,8 @@ WiFiServer::WiFiServer(uint16_t port)
     _port = port;
 }
 
-WiFiClient WiFiServer::available(uint8_t* status)
+WiFiClient WiFiServer::available(uint8_t*)
 {
-    (void)status;
     return accept();
 }
 
@@ -71,14 +70,9 @@ WiFiClient WiFiServer::accept()
     _mockUnclaimed();
     if (_unclaimed)
     {
-        auto ctx   = _unclaimed;
-        _unclaimed = _unclaimed->next();
-        return WiFiClient(ctx);
+        auto* client_ctx = _unclaimed;
+        _unclaimed       = _unclaimed->next();
+        return WiFiClient(client_ctx);
     }
     return WiFiClient();
 }
-
-// static declaration
-
-#include <include/UdpContext.h>
-uint32_t UdpContext::staticMCastAddr = 0;

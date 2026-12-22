@@ -32,23 +32,32 @@
 #include <WiFiServer.h>
 
 #include <arpa/inet.h>
+#include <netinet/in.h>
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <poll.h>
 #include <unistd.h>
 #include <fcntl.h>
-#include <errno.h>
+
+#include <MocklwIP.h>
 
 #define int2pcb(x) ((tcp_pcb*)(intptr_t)(x))
 #define pcb2int(x) ((int)(intptr_t)(x))
+
+extern "C"
+{
+    extern const char*  netif0_name;
+    extern unsigned int netif0_idx;
+
+}  // extern "C"
 
 // host socket internal side of WiFiServer
 
 int serverAccept(int srvsock)
 {
-    int                clisock;
-    socklen_t          n;
-    struct sockaddr_in client;
+    int              clisock;
+    socklen_t        n;
+    sockaddr_storage client;
     n = sizeof(client);
     if ((clisock = accept(srvsock, (struct sockaddr*)&client, &n)) == -1)
     {
@@ -68,63 +77,137 @@ void WiFiServer::begin(uint16_t port, uint8_t backlog)
     if (!backlog)
         return;
     _port = port;
-    return begin();
+    begin();
 }
 
-void WiFiServer::begin()
+static int tcp_bind_addr4(const ip4_addr_t* addr, uint16_t port)
 {
-    int                sock;
-    int                mockport;
-    struct sockaddr_in server;
+    int fd;
 
-    mockport = _port;
-    if (mockport < 1024 && mock_port_shifter)
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
     {
-        mockport += mock_port_shifter;
-        fprintf(stderr, MOCK "=====> WiFiServer port: %d shifted to %d (use option -s) <=====\n",
-                _port, mockport);
-    }
-    else
-        fprintf(stderr, MOCK "=====> WiFiServer port: %d <=====\n", mockport);
-
-    if ((sock = socket(AF_INET, SOCK_STREAM, 0)) == -1)
-    {
-        perror(MOCK "socket()");
+        perror("socket");
         exit(EXIT_FAILURE);
     }
 
     int optval = 1;
-    if (setsockopt(sock, SOL_SOCKET, SO_REUSEPORT, &optval, sizeof(optval)) == -1)
+    if (setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &optval, sizeof(optval)) < 0)
+        perror(MOCK "SO_REUSEPORT");
+    if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &optval, sizeof(optval)) < 0)
+        perror(MOCK "SO_REUSEADDR");
+
+    sockaddr_in inaddr {};
+    inaddr.sin_family      = AF_INET;
+    inaddr.sin_addr.s_addr = addr->addr;
+    inaddr.sin_port        = htons(port);
+
+    if (bind(fd, (struct sockaddr*)&inaddr, sizeof(inaddr)) < 0)
     {
-        perror(MOCK "reuseport");
+        perror("bind");
+        close(fd);
+        exit(EXIT_FAILURE);
+    }
+    else
+        mockverbose("TCP IPv4 server on port %hu (sock=%d)\n", port, fd);
+
+    return fd;
+}
+
+#if LWIP_IPV6
+static int tcp_bind_addr6(const ip6_addr_t* addr, uint16_t port)
+{
+    int fd;
+
+    fd = socket(AF_INET6, SOCK_STREAM, 0);
+    if (fd < 0)
+    {
+        perror("socket");
         exit(EXIT_FAILURE);
     }
 
-    server.sin_family      = AF_INET;
-    server.sin_port        = htons(mockport);
-    server.sin_addr.s_addr = htonl(global_source_address);
-    if (bind(sock, (struct sockaddr*)&server, sizeof(server)) == -1)
+    int optval = 1;
+    if (setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &optval, sizeof(optval)) < 0)
+        perror(MOCK "SO_REUSEPORT");
+    if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &optval, sizeof(optval)) < 0)
+        perror(MOCK "SO_REUSEADDR");
+
+    if (ip6_addr_isany_val(*addr))
     {
-        perror(MOCK "bind()");
-        exit(EXIT_FAILURE);
+        optval = 0;
+        if (setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &optval, sizeof(optval)) < 0)
+            perror("setsockopt IPV6_V6ONLY");
+        else
+            mockverbose("TCP server accepts IPV4MAPPED peers\n");
     }
 
+    sockaddr_in6 s_addr {};
+    s_addr.sin6_family = AF_INET6;
+    s_addr.sin6_port   = htons(port);
+    memcpy(&s_addr.sin6_addr, &addr->addr[0], sizeof(sockaddr_in6::sin6_addr));
+    if (IN6_IS_ADDR_LINKLOCAL(&s_addr.sin6_addr))
+        s_addr.sin6_scope_id = netif0_idx;
+
+    if (bind(fd, (struct sockaddr*)&s_addr, sizeof(s_addr)) < 0)
+    {
+        perror("bind");
+        close(fd);
+        exit(EXIT_FAILURE);
+    }
+    else
+    {
+        mockverbose("TCP %s server on port %hu (sock=%d)\n", mockFamilyName(*addr), port, fd);
+    }
+
+    return fd;
+}
+#endif
+
+static int tcp_bind_any(uint16_t port)
+{
+#if LWIP_IPV6
+    return tcp_bind_addr6(ip_2_ip6(&ip6_addr_any), port);
+#else
+    return tcp_bind_addr4(ip_2_ip4(&ip_addr_any), port);
+#endif
+}
+
+static int tcp_bind_netif0(const ip_addr_t* addr, uint16_t port)
+{
+    if (ip_addr_isany_val(*addr))
+        return tcp_bind_any(port);
+
+#if LWIP_IPV6
+    if (IP_IS_V6(addr))
+        return tcp_bind_addr6(ip_2_ip6(addr), port);
+#endif
+
+    if (IP_IS_V4(addr))
+        return tcp_bind_addr4(ip_2_ip4(addr), port);
+
+    return -1;
+}
+
+void WiFiServer::begin()
+{
+    const auto mockport = mockPortShift(_port);
+    const auto sock     = tcp_bind_netif0(_addr, mockport);
     if (listen(sock, 1) == -1)
     {
         perror(MOCK "listen()");
         exit(EXIT_FAILURE);
     }
 
-    // store int into pointer
+    // track fd as-if its a pointer
     _listen_pcb = int2pcb(sock);
 }
 
 bool WiFiServer::hasClient()
 {
-    struct pollfd p;
+    pollfd p;
     p.fd     = pcb2int(_listen_pcb);
     p.events = POLLIN;
-    return poll(&p, 1, 0) && p.revents == POLLIN;
+    return ::poll(&p, 1, 0) && p.revents == POLLIN;
 }
 
 void WiFiServer::close()

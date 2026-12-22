@@ -39,6 +39,8 @@
 #include <stdarg.h>
 #include <stdio.h>
 
+#include "MocklwIP.h"
+
 #define MOCK_PORT_SHIFTER 9000
 
 bool        user_exit         = false;
@@ -159,7 +161,6 @@ void help(const char* argv0, int exitcode)
            "\t-h\n"
            "\tnetwork:\n"
            "\t-i <interface> - use this interface for IP address\n"
-           "\t-l             - bind tcp/udp servers to interface only (not 0.0.0.0)\n"
            "\t-s             - port shifter (default: %d, when root: 0)\n"
            "\tterminal:\n"
            "\t-b             - blocking tty/mocked-uart (default: not blocking tty)\n"
@@ -196,7 +197,7 @@ static struct option options[] = {
 
 void cleanup()
 {
-    mock_stop_udp();
+    mockUDPStop();
     mock_stop_spiffs();
     mock_stop_littlefs();
     mock_stop_uart();
@@ -232,6 +233,8 @@ void control_c(int sig)
     user_exit = true;
 }
 
+extern "C" void mock_netif_init();
+
 int main(int argc, char* const argv[])
 {
     bool fast     = false;
@@ -246,7 +249,7 @@ int main(int argc, char* const argv[])
 
     for (;;)
     {
-        int n = getopt_long(argc, argv, "hlcfbvTi:S:s:L:P:1", options, NULL);
+        int n = getopt_long(argc, argv, "hcfbvTi:S:s:L:P:1", options, NULL);
         if (n < 0)
             break;
         switch (n)
@@ -256,9 +259,6 @@ int main(int argc, char* const argv[])
             break;
         case 'i':
             host_interface = optarg;
-            break;
-        case 'l':
-            global_ipv4_netfmt = NO_GLOBAL_BINDING;
             break;
         case 's':
             mock_port_shifter = atoi(optarg);
@@ -317,8 +317,8 @@ int main(int argc, char* const argv[])
         mock_start_littlefs(name, littlefs_kb);
     }
 
-    // setup global global_ipv4_netfmt
-    wifi_get_ip_info(0, nullptr);
+    // setup global netif0
+    mock_netif_init();
 
     if (!blocking_uart)
     {
@@ -343,7 +343,7 @@ int main(int argc, char* const argv[])
             usleep(1000);  // not 100% cpu, ~1000 loops per second
         loop();
         loop_end();
-        check_incoming_udp();
+        mockUDPCheck();
 
         if (run_once)
             user_exit = true;

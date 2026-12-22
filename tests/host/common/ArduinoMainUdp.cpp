@@ -35,15 +35,17 @@
 
 static std::map<int, UdpContext*> udps;
 
-void register_udp(int sock, UdpContext* udp)
+void mockUDPAdd(int sock, UdpContext* udp)
 {
-    if (udp)
-        udps[sock] = udp;
-    else
-        udps.erase(sock);
+    udps[sock] = udp;
 }
 
-void check_incoming_udp()
+void mockUDPRemove(int sock)
+{
+    udps.erase(sock);
+}
+
+void mockUDPCheck()
 {
     // check incoming udp
     for (auto& udp : udps)
@@ -59,7 +61,7 @@ void check_incoming_udp()
     }
 }
 
-void mock_stop_udp()
+void mockUDPStop()
 {
     udps.clear();
 }

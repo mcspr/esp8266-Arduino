@@ -712,7 +712,7 @@ namespace MDNSImplementation
                     && (_sendMDNSQuery(hostDomain, DNS_RRTYPE_A)))
                 {
                     DEBUG_EX_INFO(DEBUG_OUTPUT.printf_P(
-                        PSTR("[MDNSResponder] queryHost: Waiting up to %lu ms for answer...\n"),
+                        PSTR("[MDNSResponder] queryHost: Waiting up to %u ms for answer...\n"),
                         p_u32Timeout););
 
                     const uint32_t start = millis();

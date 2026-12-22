@@ -24,6 +24,14 @@
 class ClientContext;
 class WiFiClient;
 
+#include <WiFiClient.h>
+#include <IPAddress.h>
+
+#include <MocklwIP.h>
+
+#include <lwip/ip_addr.h>
+#include <lwip/tcp.h>
+
 #include <assert.h>
 
 bool getDefaultPrivateGlobalSyncValue();
@@ -101,7 +109,7 @@ public:
 
     int connect(const ip_addr_t* addr, uint16_t port)
     {
-        return mockConnect(addr->addr, _sock, port);
+        return mockConnect(addr, _sock, port);
     }
 
     size_t availableForWrite()
@@ -131,29 +139,11 @@ public:
         return _timeout_ms;
     }
 
-    uint32_t getRemoteAddress() const
-    {
-        mockverbose("TODO getRemoteAddress()\n");
-        return 0;
-    }
+    IPAddress getRemoteAddress() const;
+    uint16_t  getRemotePort() const;
 
-    uint16_t getRemotePort() const
-    {
-        mockverbose("TODO getRemotePort()\n");
-        return 0;
-    }
-
-    uint32_t getLocalAddress() const
-    {
-        mockverbose("TODO getLocalAddress()\n");
-        return 0;
-    }
-
-    uint16_t getLocalPort() const
-    {
-        mockverbose("TODO getLocalPort()\n");
-        return 0;
-    }
+    IPAddress getLocalAddress() const;
+    uint16_t  getLocalPort() const;
 
     size_t getSize()
     {

@@ -29,8 +29,10 @@
  ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
  DEALINGS WITH THE SOFTWARE.
 */
+
 // separated from lwIP to avoid type conflicts
 
+#include <netinet/in.h>
 #include <unistd.h>
 #include <sys/socket.h>
 #include <netinet/tcp.h>
@@ -38,6 +40,16 @@
 #include <poll.h>
 #include <fcntl.h>
 #include <errno.h>
+
+#include <lwip/ip_addr.h>
+#include <MocklwIP.h>
+
+extern "C"
+{
+    extern const char*  netif0_name;
+    extern unsigned int netif0_idx;
+
+}  // extern "C"
 
 int mockSockSetup(int sock)
 {
@@ -61,20 +73,54 @@ int mockSockSetup(int sock)
     return sock;
 }
 
-int mockConnect(uint32_t ipv4, int& sock, int port)
+int mockConnect(const ip_addr_t* addr, int& sock, int port)
 {
-    struct sockaddr_in server;
-    if ((sock = ::socket(AF_INET, SOCK_STREAM, 0)) == -1)
+    sockaddr_storage server {};
+    int              family = AF_UNSPEC;
+
+#if LWIP_IPV6
+    if (IP_IS_V6(addr))
+        family = AF_INET6;
+    else if (IP_IS_V4(addr))
+        family = AF_INET;
+#else
+    if (IP_IS_V4(addr))
+        family = AF_INET;
+#endif
+
+    if ((sock = ::socket(family, SOCK_STREAM, 0)) == -1)
     {
-        perror(MOCK "ClientContext:connect: ::socket()");
+        mockerror("%s with sock=%d: %s\n", __PRETTY_FUNCTION__, sock, strerror(errno));
         return 0;
     }
-    server.sin_family = AF_INET;
-    server.sin_port   = htons(port);
-    memcpy(&server.sin_addr, &ipv4, 4);
+
+    // TODO unlike UDP lwip mock, ipv4mapped unlikely to happen outside of listener?
+#if LWIP_IPV6
+    if (IP_IS_V6(addr))
+    {
+        sockaddr_in6 tmp {};
+        tmp.sin6_family = family;
+        tmp.sin6_port   = htons(port);
+        memcpy(&tmp.sin6_addr, &ip_2_ip6(addr)->addr, sizeof(in6_addr));
+        if (IN6_IS_ADDR_LINKLOCAL(&tmp.sin6_addr))
+            tmp.sin6_scope_id = netif0_idx;
+        memcpy(&server, &tmp, sizeof(tmp));
+    }
+    else if (IP_IS_V4(addr))
+#else
+    if (IP_IS_V4(addr))
+#endif
+    {
+        sockaddr_in tmp;
+        tmp.sin_family = family;
+        tmp.sin_port   = htons(port);
+        memcpy(&tmp.sin_addr, &ip_2_ip4(addr)->addr, sizeof(in_addr));
+        memcpy(&server, &tmp, sizeof(tmp));
+    }
+
     if (::connect(sock, (struct sockaddr*)&server, sizeof(server)) == -1)
     {
-        perror(MOCK "ClientContext::connect: ::connect()");
+        mockerror("%s connect with sock=%d: %s\n", __PRETTY_FUNCTION__, sock, strerror(errno));
         return 0;
     }
 
@@ -97,10 +143,8 @@ ssize_t mockFillInBuf(int sock, char* ccinbuf, size_t& ccinbufsize)
     {
         if (errno != EAGAIN)
         {
-            fprintf(stderr,
-                    MOCK "ClientContext::(read/peek fd=%i): filling buffer for %zd bytes: %s\n",
-                    sock, maxread, strerror(errno));
-            // error
+            mockerror("%s read with sock=%d filling buffer for %zd bytes: %s\n",
+                      __PRETTY_FUNCTION__, sock, maxread, strerror(errno));
             return -1;
         }
         ret = 0;
@@ -183,7 +227,7 @@ ssize_t mockWrite(int sock, const uint8_t* data, size_t size, int timeout_ms)
         int ret  = poll(&p, 1, timeout_ms);
         if (ret == -1)
         {
-            fprintf(stderr, MOCK "ClientContext::write(%d): %s\n", sock, strerror(errno));
+            mockerror("%s with sock=%d: %s\n", __PRETTY_FUNCTION__, sock, strerror(errno));
             return -1;
         }
         if (ret)
@@ -195,13 +239,12 @@ ssize_t mockWrite(int sock, const uint8_t* data, size_t size, int timeout_ms)
 #endif
             if (ret == -1)
             {
-                fprintf(stderr, MOCK "ClientContext::write/send(%d): %s\n", sock, strerror(errno));
+                mockerror("%s send with sock=%d: %s\n", __PRETTY_FUNCTION__, sock, strerror(errno));
                 return -1;
             }
             sent += ret;
             if (sent < size)
-                fprintf(stderr, MOCK "ClientContext::write: sent %d bytes (%zd / %zd)\n", ret, sent,
-                        size);
+                mockerror("%s sent %d bytes (%zd / %zd)\n", __PRETTY_FUNCTION__, ret, sent, size);
         }
     }
 #ifdef DEBUG_ESP_WIFI
