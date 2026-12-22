@@ -91,7 +91,7 @@ void SSEKeepAlive() {
       subscription[i].keepAliveTimer.detach();
       subscription[i].client.flush();
       subscription[i].client.stop();
-      subscription[i].clientIP = INADDR_NONE;
+      subscription[i].clientIP = IPAddress();
       subscriptionCount--;
     }
   }

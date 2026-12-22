@@ -102,7 +102,7 @@ uint8_t WiFiUDP::beginMulticast(IPAddress interfaceAddr, IPAddress multicast, ui
 
     _ctx = new UdpContext;
     _ctx->ref();
-    ip_addr_t addr = IPADDR4_INIT(INADDR_ANY);
+    ip_addr_t addr = *IP4_ADDR_ANY;
     if (!_ctx->listen(&addr, port)) {
         return 0;
     }
@@ -238,7 +238,7 @@ void WiFiUDP::flush()
 IPAddress WiFiUDP::remoteIP()
 {
     if (!_ctx)
-        return INADDR_ANY;
+        return IPAddress();
 
     return _ctx->getRemoteAddress();
 }
@@ -254,7 +254,7 @@ uint16_t WiFiUDP::remotePort()
 IPAddress WiFiUDP::destinationIP() const
 {
     if (!_ctx)
-        return INADDR_ANY;
+        return IPAddress();
 
     return _ctx->getDestAddress();
 }

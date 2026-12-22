@@ -95,6 +95,7 @@ endif
 CORE_CPP_FILES := \
 	$(addprefix $(abspath $(CORE_PATH))/,\
 		debug.cpp \
+		IPAddress.cpp \
 		StreamSend.cpp \
 		Stream.cpp \
 		WString.cpp \
@@ -156,7 +157,7 @@ MOCK_CPP_FILES_COMMON := \
 		WMath.cpp \
 		MockUART.cpp \
 		MockTools.cpp \
-		MocklwIP.cpp \
+		MocklwIPAddr.cpp \
 		HostWiring.cpp \
 	)
 
@@ -172,6 +173,8 @@ MOCK_CPP_FILES_EMU := $(MOCK_CPP_FILES_COMMON) \
 		ArduinoMainSpiffs.cpp \
 		ArduinoMainLittlefs.cpp \
 		DhcpServer.cpp \
+		MocklwIP.cpp \
+		MocklwIPAddr.cpp \
 		user_interface.cpp \
 	)
 

@@ -22,145 +22,169 @@
 #include <Print.h>
 #include <StreamString.h>
 
-IPAddress::IPAddress(const IPAddress& from)
-{
-    ip_addr_copy(_ip, from._ip);
+#include <lwip/ip_addr.h>
+
+namespace esp8266::ipaddress {
+namespace {
+
+bool is_any(const ip_addr_t* addr) {
+    return ip_addr_isany_val(*addr);
 }
 
-IPAddress::IPAddress(IPAddress&& from)
-{
-    ip_addr_copy(_ip, from._ip);
+bool is_none(const ip_addr_t* addr) {
+#if LWIP_IPV6
+    if (IP_IS_V6_VAL(*addr) && ip6_addr_isipv4mappedipv6(ip_2_ip6(addr)))
+        return ip_2_ip6(addr)->addr[3] == IPADDR_NONE;
+    else
+#endif
+    if (IP_IS_V4_VAL(*addr))
+        return ip_2_ip4(addr)->addr == IPADDR_NONE;
+
+    return false;
 }
 
-IPAddress::IPAddress() {
-    _ip = *IP_ANY_TYPE; // lwIP's v4-or-v6 generic address
+bool is_set(const ip_addr_t* addr) {
+    return !(is_any(addr) || is_none(addr));
 }
 
-bool IPAddress::isSet () const {
-    return !ip_addr_isany(&_ip) && ((*this) != IPADDR_NONE);
-}
-
-IPAddress::IPAddress(uint8_t first_octet, uint8_t second_octet, uint8_t third_octet, uint8_t fourth_octet) {
-    uint8_t addr[] {
-        first_octet,
-        second_octet,
-        third_octet,
-        fourth_octet,
+size_t print_ip4(Print& p, const ip4_addr_t* addr) {
+    const uint8_t vals[] {
+        ip4_addr_get_byte(addr, 0),
+        ip4_addr_get_byte(addr, 1),
+        ip4_addr_get_byte(addr, 2),
+        ip4_addr_get_byte(addr, 3),
     };
 
-    *this = &addr[0];
+    return p.printf(PSTR("%hhu.%hhu.%hhu.%hhu"),
+        vals[0], vals[1], vals[2], vals[3]);
 }
 
-bool IPAddress::fromString(const char *address) {
-    if (!fromString4(address)) {
 #if LWIP_IPV6
-        return fromString6(address);
-#else
-        return false;
-#endif
+size_t print_ip6(Print& p, const ip6_addr_t* addr) {
+    size_t n = 0;
+    int count0 = 0;
+
+    if (ip6_addr_isipv4mappedipv6(addr)) {
+        ip4_addr_t ip4;
+        ip4.addr = addr->addr[3];
+        n += p.print(F("::FFFF:"));
+        n += print_ip4(p, &ip4);
+        return n;
     }
-    return true;
+
+    const uint16_t blocks[] {
+        IP6_ADDR_BLOCK1(addr),
+        IP6_ADDR_BLOCK2(addr),
+        IP6_ADDR_BLOCK3(addr),
+        IP6_ADDR_BLOCK4(addr),
+        IP6_ADDR_BLOCK5(addr),
+        IP6_ADDR_BLOCK6(addr),
+        IP6_ADDR_BLOCK7(addr),
+        IP6_ADDR_BLOCK8(addr),
+    };
+
+    for (size_t count = 0; count < std::size(blocks); ++count) {
+        if (blocks[count] || count0 < 0) {
+            n += p.printf_P(PSTR("%x"), blocks[count]);
+            if (count0 > 0)  // no more hiding 0
+                count0 = -8;
+        } else
+            count0++;
+        if ((count != 7 && count0 < 2) || count0 == 7)
+            n += p.print(':');
+    }
+
+    return n;
+}
+#endif
+
+}
+}  // namespace
+
+IPAddress::IPAddress() :
+    _ip(*IP_ANY_TYPE)  // lwIP's v4-or-v6 generic address
+{}
+
+IPAddress::IPAddress(const IPAddress& from) :
+    _ip(from._ip)
+{}
+
+IPAddress::IPAddress(IPAddress&& from) :
+    _ip(from._ip)
+{}
+
+IPAddress::IPAddress(const ipv4_addr_t& fw_addr) :
+    _ip(IPADDR4_INIT(fw_addr.addr))
+{}
+
+IPAddress::IPAddress(uint8_t first_octet, uint8_t second_octet, uint8_t third_octet, uint8_t fourth_octet) :
+    _ip(IPADDR4_INIT_BYTES(first_octet, second_octet, third_octet, fourth_octet))
+{}
+
+IPAddress::IPAddress(uint32_t address) :
+    _ip(IPADDR4_INIT(address))
+{}
+
+bool IPAddress::fromString(const char *address) {
+    if (!address || !*address)
+        return false;
+
+#if LWIP_IPV4 && LWIP_IPV6
+    return fromString6(address) || fromString4(address);
+#elif LWIP_IPV4
+    return fromString4(address);
+#endif
 }
 
 bool IPAddress::fromString4(const char *address) {
-    // TODO: (IPv4) add support for "a", "a.b", "a.b.c" formats
-
-    uint16_t acc = 0; // Accumulator
-    uint8_t dots = 0;
-
-    while (*address)
-    {
-        char c = *address++;
-        if (c >= '0' && c <= '9')
-        {
-            acc = acc * 10 + (c - '0');
-            if (acc > 255) {
-                // Value out of [0..255] range
-                return false;
-            }
-        }
-        else if (c == '.')
-        {
-            if (dots == 3) {
-                // Too much dots (there must be 3 dots)
-                return false;
-            }
-            (*this)[dots++] = acc;
-            acc = 0;
-        }
-        else
-        {
-            // Invalid char
-            return false;
-        }
+    ip4_addr_t tmp{};
+    if (ip4addr_aton(address, &tmp) != 0) {
+        ip_addr_copy_from_ip4(_ip, tmp);
+        return true;
     }
 
-    if (dots != 3) {
-        // Too few dots (there must be 3 dots)
-        return false;
-    }
-    (*this)[3] = acc;
+    return false;
+}
 
-    setV4();
-    return true;
+bool IPAddress::isSet() const {
+    using namespace esp8266::ipaddress;
+    return is_set(&_ip);
 }
 
 IPAddress& IPAddress::operator=(const uint8_t *address) {
+    _ip = IPADDR4_INIT_BYTES(address[0], address[1], address[2], address[3]);
+    return *this;
+}
+
+IPAddress& IPAddress::operator=(uint32_t value) {
+    _ip = IPADDR4_INIT(PP_HTONL(value));
+    return *this;
+}
+
+IPAddress& IPAddress::operator=(const ipv4_addr_t& addr) {
+    _ip = IPADDR4_INIT(addr.addr);
+    return *this;
+}
+
+bool IPAddress::operator==(const uint8_t* address) const {
     uint32_t value;
     memcpy_P(&value, address, sizeof(value));
 
-    *this = value;
-    return *this;
-}
-
-IPAddress& IPAddress::operator=(uint32_t address) {
-    setV4();
-    v4() = address;
-    return *this;
-}
-
-bool IPAddress::operator==(const uint8_t* addr) const {
-    if (!isV4()) {
-        return false;
-    }
-
-    uint32_t value;
-    memcpy_P(&value, addr, sizeof(value));
-
-    return v4() == value;
+    ip_addr_t tmp = IPADDR4_INIT(PP_HTONL(value));
+    return ip_addr_cmp(&_ip, &tmp);
 }
 
 size_t IPAddress::printTo(Print& p) const {
-    size_t n = 0;
-
-    if (!isSet())
-        return p.print(F("(IP unset)"));
-
+    if (isSet()) {
+        using namespace esp8266::ipaddress;
 #if LWIP_IPV6
-    if (isV6()) {
-        int count0 = 0;
-        for (int i = 0; i < 8; i++) {
-            uint16_t bit = PP_NTOHS(raw6()[i]);
-            if (bit || count0 < 0) {
-                n += p.printf("%x", bit);
-                if (count0 > 0)
-                    // no more hiding 0
-                    count0 = -8;
-            } else
-                count0++;
-            if ((i != 7 && count0 < 2) || count0 == 7)
-                n += p.print(':');
-        }
-        return n;
-    }
+        if (isV6())
+            return print_ip6(p, ip_2_ip6(&_ip));
 #endif
-
-    for(int i = 0; i < 4; i++) {
-        n += p.print((*this)[i], DEC);
-        if (i != 3)
-            n += p.print('.');
+        return print_ip4(p, ip_2_ip4(&_ip));
     }
-    return n;
+
+    return p.print(F("(IP unset)"));
 }
 
 String IPAddress::toString() const
@@ -168,12 +192,16 @@ String IPAddress::toString() const
     StreamString sstr;
 #if LWIP_IPV6
     if (isV6())
-        sstr.reserve(40); // 8 shorts x 4 chars each + 7 colons + nullterm
+        sstr.reserve(IP6ADDR_STRLEN_MAX);
     else
 #endif
-        sstr.reserve(16); // 4 bytes with 3 chars max + 3 dots + nullterm, or '(IP unset)'
+        sstr.reserve(IP4ADDR_STRLEN_MAX);
     printTo(sstr);
     return sstr;
+}
+
+void IPAddress::clear() {
+    _ip = *IP_ANY_TYPE;
 }
 
 bool IPAddress::isValid(const String& arg) {
@@ -184,68 +212,19 @@ bool IPAddress::isValid(const char* arg) {
 	return IPAddress().fromString(arg);
 }
 
-const IPAddress INADDR_ANY; // generic "0.0.0.0" for IPv4 & IPv6
-const IPAddress INADDR_NONE(255,255,255,255);
-
-void IPAddress::clear() {
-    (*this) = INADDR_ANY;
-}
-
 /**************************************/
 
 #if LWIP_IPV6
 
 bool IPAddress::fromString6(const char *address) {
-    // TODO: test test test
-
-    uint32_t acc = 0; // Accumulator
-    int dots = 0, doubledots = -1;
-
-    while (*address)
-    {
-        char c = tolower(*address++);
-        if (isalnum(c)) {
-            if (c >= 'a')
-                c -= 'a' - '0' - 10;
-            acc = acc * 16 + (c - '0');
-            if (acc > 0xffff)
-                // Value out of range
-                return false;
-        }
-        else if (c == ':') {
-            if (*address == ':') {
-                if (doubledots >= 0)
-                    // :: allowed once
-                    return false;
-                // remember location
-                doubledots = dots + !!acc;
-                address++;
-            }
-            if (dots == 7)
-                // too many separators
-                return false;
-            raw6()[dots++] = PP_HTONS(acc);
-            acc = 0;
-        }
-        else
-            // Invalid char
-            return false;
+    ip6_addr_t tmp{};
+    if (ip6addr_aton(address, &tmp) != 0) {
+        setV6();
+        ip_addr_copy_from_ip6(_ip, tmp);
+        return true;
     }
 
-    if (doubledots == -1 && dots != 7)
-        // Too few separators
-        return false;
-    raw6()[dots++] = PP_HTONS(acc);
-
-    if (doubledots != -1) {
-        for (int i = dots - doubledots - 1; i >= 0; i--)
-            raw6()[8 - dots + doubledots + i] = raw6()[doubledots + i];
-        for (int i = doubledots; i < 8 - dots + doubledots; i++)
-            raw6()[i] = 0;
-    }
-
-    setV6();
-    return true;
+    return false;
 }
 
 #endif

@@ -194,9 +194,9 @@ namespace MDNSImplementation
         // Later call MDNS::update() in every 'loop' to run the process loop
         // (probing, announcing, responding, ...)
         // if interfaceAddress is not specified, default interface is STA, or AP when STA is not set
-        bool begin(const char* p_pcHostname, const IPAddress& p_IPAddress = INADDR_ANY,
+        bool begin(const char* p_pcHostname, const IPAddress& p_IPAddress = IPAddress(),
                    uint32_t p_u32TTL = 120 /*ignored*/);
-        bool begin(const String& p_strHostname, const IPAddress& p_IPAddress = INADDR_ANY,
+        bool begin(const String& p_strHostname, const IPAddress& p_IPAddress = IPAddress(),
                    uint32_t p_u32TTL = 120 /*ignored*/)
         {
             return begin(p_strHostname.c_str(), p_IPAddress, p_u32TTL);

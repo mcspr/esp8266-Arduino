@@ -72,7 +72,7 @@ public:
     [[deprecated("It is discouraged to use this 1 or 2 parameters network configuration legacy "
                  "function config(ip[,dns]) as chosen defaults may not match the local network "
                  "configuration")]] boolean
-    config(IPAddress local_ip, IPAddress dns = INADDR_ANY);
+    config(IPAddress local_ip, IPAddress dns = IPAddress());
 
     // default mac-address is inferred from esp8266's STA interface
     boolean begin(const uint8_t* macAddress = nullptr, const uint16_t mtu = DEFAULT_MTU);
@@ -104,7 +104,7 @@ public:
     {
         return IPAddress(dns_getserver(n));
     }
-    void setDNS(IPAddress dns1, IPAddress dns2 = INADDR_ANY)
+    void setDNS(IPAddress dns1, IPAddress dns2 = IPAddress())
     {
         if (dns1.isSet())
         {
@@ -209,7 +209,7 @@ template<class RawDev>
 boolean LwipIntfDev<RawDev>::config(IPAddress local_ip, IPAddress dns)
 {
     if (!local_ip.isSet())
-        return config(INADDR_ANY, INADDR_ANY, INADDR_ANY);
+        return config(IPAddress(), IPAddress(), IPAddress());
 
     if (!local_ip.isV4())
         return false;

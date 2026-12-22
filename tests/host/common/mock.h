@@ -98,7 +98,6 @@ uint32_t esp_get_cycle_count();
 
 // htontoh code in common/MockTools.cpp
 #define LWIP_DONT_PROVIDE_BYTEORDER_FUNCTIONS
-#undef INADDR_NONE
 
 //
 

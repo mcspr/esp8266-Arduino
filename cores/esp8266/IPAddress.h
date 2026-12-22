@@ -40,14 +40,11 @@ struct ip_addr: ipv4_addr { };
         ((netif)? netif_get_index(netif): 42)
 
 // A class to make it easier to handle and pass around IP addresses
-// IPv6 update:
-// IPAddress is now a decorator class for lwIP's ip_addr_t
-// fully backward compatible with legacy IPv4-only Arduino's
-// with unchanged footprint when IPv6 is disabled
+// Since the introduction of LWIP_IPV6 support, IPAddress is a simple wrapper around the lwIP's ip_addr_t
+// API is backward compatible with legacy IPv4-only Arduino's, but w/ some additions to cover ArduinoCore-API updates
 
 class IPAddress: public Printable {
     private:
-
         ip_addr_t _ip;
 
         // Access the raw byte array containing the address.  Because this returns a pointer
@@ -55,10 +52,19 @@ class IPAddress: public Printable {
         // be used when you know that the usage of the returned uint8_t* will be transient and not
         // stored.
         uint8_t* raw_address() {
-            return reinterpret_cast<uint8_t*>(&v4());
+#if LWIP_IPV6
+            if (isV6())
+                return reinterpret_cast<uint8_t*>(ip_2_ip6(&_ip)->addr);
+            else
+#endif
+            if (isV4())
+                return reinterpret_cast<uint8_t*>(ip_2_ip4(&_ip)->addr);
+
+            return nullptr;
         }
+
         const uint8_t* raw_address() const {
-            return reinterpret_cast<const uint8_t*>(&v4());
+            return const_cast<IPAddress*>(this)->raw_address();
         }
 
     public:
@@ -67,18 +73,18 @@ class IPAddress: public Printable {
         IPAddress(IPAddress&&);
 
         IPAddress(uint8_t first_octet, uint8_t second_octet, uint8_t third_octet, uint8_t fourth_octet);
-        IPAddress(uint32_t address) { *this = address; }
-        IPAddress(unsigned long address) { *this = address; }
-        IPAddress(int address) { *this = address; }
-        IPAddress(const uint8_t *address) { *this = address; }
+        IPAddress(uint32_t address);
+        IPAddress(unsigned long address) : IPAddress(static_cast<uint32_t>(address)) { }
+        IPAddress(int address) : IPAddress(static_cast<uint32_t>(address)) { }
+        IPAddress(const uint8_t *address) : IPAddress(address[0], address[1], address[2], address[3]) { }
 
         bool fromString(const char *address);
         bool fromString(const String &address) { return fromString(address.c_str()); }
 
         // Overloaded cast operator to allow IPAddress objects to be used where a pointer
         // to a four-byte uint8_t array is expected
-        operator uint32_t() const { return isV4()? v4(): (uint32_t)0; }
-        operator uint32_t()       { return isV4()? v4(): (uint32_t)0; }
+        operator uint32_t() const { return isV4()? v4(): IPADDR_ANY; }
+        operator uint32_t()       { return isV4()? v4(): IPADDR_ANY; }
 
         bool isSet () const;
         operator bool () const { return isSet(); } // <-
@@ -92,40 +98,44 @@ class IPAddress: public Printable {
             return ip_addr_cmp(&_ip, &addr._ip);
         }
         bool operator!=(const IPAddress& addr) const {
-            return !ip_addr_cmp(&_ip, &addr._ip);
+            return !(*this == addr);
         }
         bool operator==(uint32_t addr) const {
             return isV4() && v4() == addr;
         }
         bool operator==(unsigned long addr) const {
-            return isV4() && v4() == (uint32_t)addr;
+            return (*this == static_cast<uint32_t>(addr));
         }
         bool operator!=(uint32_t addr) const {
-            return !(isV4() && v4() == addr);
+            return !(*this == addr);
         }
         bool operator!=(unsigned long addr) const {
-            return isV4() && v4() != (uint32_t)addr;
+            return !(*this == static_cast<uint32_t>(addr));
         }
         bool operator==(const uint8_t* addr) const;
 
-        int operator>>(int n) const {
-            return isV4()? v4() >> n: 0;
-        }
+        // Overloaded index operator to allow getting individual bytes of the address
+        // WARNING out-of-bounds aren't checked directly, beware of overwriting type tail
 
-        // Overloaded index operator to allow getting and setting individual octets of the address
         uint8_t operator[](int index) const {
-            if (!isV4()) {
-                return 0;
-            }
-
-            return ip4_addr_get_byte_val(*ip_2_ip4(&_ip), index);
+            if (IP_IS_V4_VAL(_ip))
+                return ip4_addr_get_byte_val(*ip_2_ip4(&_ip), index);
+#if LWIP_IPV6
+            else if (IP_IS_V6_VAL(_ip))
+                return reinterpret_cast<const uint8_t*>(&ip_2_ip6(&_ip)->addr)[index];
+#endif
+            return 0;
         }
 
         uint8_t& operator[](int index) {
+            if (IP_IS_V4_VAL(_ip))
+                return reinterpret_cast<uint8_t*>(&ip_2_ip4(&_ip)->addr)[index];
+#if LWIP_IPV6
+            else if (IP_IS_V6_VAL(_ip))
+                return reinterpret_cast<uint8_t*>(&ip_2_ip6(&_ip)->addr)[index];
+#endif
             setV4();
-
-            uint8_t* ptr = reinterpret_cast<uint8_t*>(&v4());
-            return *(ptr + index);
+            return (*this)[index];
         }
 
         // Overloaded copy operators to allow initialisation of IPAddress objects from other types
@@ -156,11 +166,11 @@ class IPAddress: public Printable {
         /*
                lwIP address compatibility
         */
-        IPAddress(const ipv4_addr& fw_addr)   { setV4(); v4() = fw_addr.addr; }
-        IPAddress(const ipv4_addr* fw_addr)   { setV4(); v4() = fw_addr->addr; }
+        IPAddress(const ipv4_addr& fw_addr);
+        IPAddress(const ipv4_addr* fw_addr) : IPAddress(*fw_addr) { }
 
-        IPAddress& operator=(const ipv4_addr& fw_addr)   { setV4(); v4() = fw_addr.addr;  return *this; }
-        IPAddress& operator=(const ipv4_addr* fw_addr)   { setV4(); v4() = fw_addr->addr; return *this; }
+        IPAddress& operator=(const ipv4_addr& fw_addr);
+        IPAddress& operator=(const ipv4_addr* fw_addr) { *this = *fw_addr; return *this; }
 
         operator       ip_addr_t () const { return  _ip; }
         operator const ip_addr_t*() const { return &_ip; }
@@ -206,17 +216,13 @@ class IPAddress: public Printable {
 
         uint16_t* raw6() { return nullptr; }
         const uint16_t* raw6() const { return nullptr; }
-        bool isV6() const { return false; }
+        constexpr bool isV6() const { return false; }
         void setV6() { }
 
 #endif
 
     protected:
         bool fromString4(const char *address);
-
 };
-
-extern const IPAddress INADDR_ANY;
-extern const IPAddress INADDR_NONE;
 
 #endif

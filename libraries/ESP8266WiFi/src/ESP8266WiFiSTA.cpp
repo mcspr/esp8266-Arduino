@@ -342,7 +342,7 @@ bool ESP8266WiFiSTAClass::config(IPAddress local_ip, IPAddress arg1, IPAddress a
 bool ESP8266WiFiSTAClass::config(IPAddress local_ip, IPAddress dns) {
 
     if (!local_ip.isSet())
-        return config(INADDR_ANY, INADDR_ANY, INADDR_ANY);
+        return config(IPAddress(), IPAddress(), IPAddress());
 
     if (!local_ip.isV4())
         return false;
