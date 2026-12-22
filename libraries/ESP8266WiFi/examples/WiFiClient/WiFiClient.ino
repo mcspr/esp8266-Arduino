@@ -44,7 +44,14 @@ void setup() {
 }
 
 void loop() {
-  static bool wait = false;
+  static unsigned long last = 0xffffffff;
+
+  const unsigned long now = millis();
+  if (now - last < 300000) {
+    return;  // execute once every 5 minutes, don't flood remote service
+  }
+
+  last = now;
 
   Serial.print("connecting to ");
   Serial.print(host);
@@ -59,36 +66,28 @@ void loop() {
     return;
   }
 
-  // This will send a string to the server
-  Serial.println("sending data to server");
-  if (client.connected()) { client.println("hello from ESP8266"); }
-
   // wait for data to be available
   unsigned long timeout = millis();
-  while (client.available() == 0) {
-    if (millis() - timeout > 5000) {
-      Serial.println(">>> Client Timeout !");
-      client.stop();
-      delay(60000);
-      return;
+  for (;;) {
+    auto available = client.available();
+    if (available == 0) {
+      if (millis() - timeout > 5000) {
+        Serial.println(">>> Client Timeout !");
+        break;
+      }
+      continue;
+    }
+
+    // not testing 'client.connected()' since we do not need to send data here
+    timeout = millis();
+    while (available--) {
+      char ch = static_cast<char>(client.read());
+      Serial.print(ch);
     }
   }
 
-  // Read all the lines of the reply from server and print them to Serial
-  Serial.println("receiving from remote server");
-  // not testing 'client.connected()' since we do not need to send data here
-  while (client.available()) {
-    char ch = static_cast<char>(client.read());
-    Serial.print(ch);
-  }
-
   // Close the connection
+  Serial.println("closing the connection");
   Serial.println();
-  Serial.println("closing connection");
   client.stop();
-
-  if (wait) {
-    delay(300000);  // execute once every 5 minutes, don't flood remote service
-  }
-  wait = true;
 }
