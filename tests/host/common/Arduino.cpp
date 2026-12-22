@@ -106,11 +106,18 @@ extern "C" void delayMicroseconds(unsigned int us)
 cont_t*         g_pcont = NULL;
 extern "C" void cont_suspend(cont_t*) { }
 
-extern "C" int __mockverbose(const char* fmt, ...)
+extern "C" int __mockverbose(const char*, ...)
 {
-    (void)fmt;
     return 0;
 }
 
 int mockverbose(const char* fmt, ...)
     __attribute__((weak, alias("__mockverbose"), format(printf, 1, 2)));
+
+extern "C" int __mockerror(const char*, ...)
+{
+    return 0;
+}
+
+int mockerror(const char* fmt, ...)
+    __attribute__((weak, alias("__mockerror"), format(printf, 1, 2)));

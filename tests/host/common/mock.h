@@ -116,6 +116,7 @@ extern "C"
     }
 
     int mockverbose(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+    int mockerror(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 
     extern const char* host_interface;  // cmdline parameter
     extern bool        serial_timestamp;

@@ -48,7 +48,6 @@ size_t      spiffs_kb         = 1024;
 size_t      littlefs_kb       = 1024;
 bool        ignore_sigint     = false;
 bool        restore_tty       = false;
-bool        mockdebug         = false;
 int         mock_port_shifter = MOCK_PORT_SHIFTER;
 const char* fspath            = nullptr;
 
@@ -56,13 +55,41 @@ const char* fspath            = nullptr;
 
 static struct termios initial_settings;
 
+static int dont_mockfprintf(FILE*, const char*, va_list ap)
+{
+    return 0;
+}
+
+static int do_mockfprintf(FILE* file, const char* fmt, va_list ap)
+{
+    const int ret1 = fputs(MOCK, file);
+    if (ret1 < 0)
+        return ret1;
+    const int ret2 = vfprintf(file, fmt, ap);
+    if (ret2 < 0)
+        return ret2;
+    return ret1 + ret2;
+}
+
+using mockfprintf_type              = int (*)(FILE* file, const char* fmt, va_list);
+static mockfprintf_type mockfprintf = &dont_mockfprintf;
+
 int mockverbose(const char* fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    if (mockdebug)
-        return fprintf(stderr, MOCK) + vfprintf(stderr, fmt, ap);
-    return 0;
+    const int ret = mockfprintf(stdout, fmt, ap);
+    va_end(ap);
+    return ret;
+}
+
+int mockerror(const char* fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    const int ret = mockfprintf(stderr, fmt, ap);
+    va_end(ap);
+    return ret;
 }
 
 static int mock_start_uart(void)
@@ -198,7 +225,7 @@ void control_c(int sig)
 
     if (user_exit)
     {
-        fprintf(stderr, MOCK "stuck, killing\n");
+        mockerror("stuck, killing\n");
         cleanup();
         exit(1);
     }
@@ -255,7 +282,7 @@ int main(int argc, char* const argv[])
             blocking_uart = true;
             break;
         case 'v':
-            mockdebug = true;
+            mockfprintf = &do_mockfprintf;
             break;
         case 'T':
             serial_timestamp = true;
